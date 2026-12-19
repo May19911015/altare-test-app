@@ -5,8 +5,9 @@ const dns = require('dns');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
-const UUID = process.env.UUID || '4ebef686-189f-41e9-b866-859c62d0ba3e';
-const WS_PATH = process.env.WS_PATH || '/ws-e2c642d6e0c4ff25';
+const UUID = process.env.UUID || '';
+const WS_PATH = process.env.WS_PATH || '';
+const SUB_PATH = process.env.SUB_PATH || '';
 const HOST = process.env.APP_HOST || 'altare-test-app.go.altare.global';
 
 // DNS cache: repeated lookups for the same host skip a resolver round-trip
@@ -30,10 +31,10 @@ function cachedLookup(hostname, options, callback) {
 process.on('uncaughtException', (e) => console.error('uncaught', e.message));
 process.on('unhandledRejection', (e) => console.error('unhandled', e && e.message));
 
-const expectedUuid = Buffer.from(UUID.replace(/-/g, ''), 'hex');
+const expectedUuid = UUID ? Buffer.from(UUID.replace(/-/g, ''), 'hex') : Buffer.alloc(16);
 
 const server = http.createServer((req, res) => {
-  if (req.url === '/sub-e2c642d6e0c4ff25') {
+  if (SUB_PATH && req.url === SUB_PATH) {
     const link = `vless://${UUID}@${HOST}:443?encryption=none&security=tls&sni=${HOST}&type=ws&host=${HOST}&path=${encodeURIComponent(WS_PATH)}#Altare-Portland`;
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(Buffer.from(link + '\n').toString('base64'));
@@ -46,7 +47,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
 
 server.on('upgrade', (req, socket, head) => {
-  if (req.url !== WS_PATH) { socket.destroy(); return; }
+  if (!WS_PATH || req.url !== WS_PATH) { socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 });
 
