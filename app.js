@@ -21,7 +21,7 @@ const server = http.createServer((req, res) => {
   res.end('<h1>Hello from co!</h1><p>Altare node is running.</p>');
 });
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
 
 server.on('upgrade', (req, socket, head) => {
   if (req.url !== WS_PATH) { socket.destroy(); return; }
@@ -29,7 +29,13 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 wss.on('connection', (ws) => {
-  const pingTimer = setInterval(() => { if (ws.readyState === ws.OPEN) ws.ping(); }, 25000);
+  let alive = true;
+  ws.on('pong', () => { alive = true; });
+  const pingTimer = setInterval(() => {
+    if (!alive) { ws.terminate(); return; }
+    alive = false;
+    if (ws.readyState === ws.OPEN) ws.ping();
+  }, 15000);
   ws.on('close', () => clearInterval(pingTimer));
   let remote = null;
   let headerParsed = false;
@@ -98,7 +104,16 @@ wss.on('connection', (ws) => {
       ws.send(Buffer.from([version, 0]));
       if (rest.length) remote.write(rest);
     });
-    remote.on('data', (d) => { if (ws.readyState === ws.OPEN) ws.send(d); });
+    remote.on('data', (d) => {
+      if (ws.readyState !== ws.OPEN) return;
+      ws.send(d);
+      if (ws.bufferedAmount > 1024 * 1024) {
+        remote.pause();
+        const t = setInterval(() => {
+          if (ws.bufferedAmount < 256 * 1024 || ws.readyState !== ws.OPEN) { clearInterval(t); if (!remote.destroyed) remote.resume(); }
+        }, 50);
+      }
+    });
     remote.on('error', () => ws.close());
     remote.on('close', () => ws.close());
   });
