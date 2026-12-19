@@ -5,7 +5,7 @@ const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 3000;
 const UUID = process.env.UUID || '4ebef686-189f-41e9-b866-859c62d0ba3e';
 const WS_PATH = process.env.WS_PATH || '/ws-e2c642d6e0c4ff25';
-const HOST = process.env.HOST || 'altare-test-app.go.altare.global';
+const HOST = process.env.APP_HOST || 'altare-test-app.go.altare.global';
 
 const expectedUuid = Buffer.from(UUID.replace(/-/g, ''), 'hex');
 
