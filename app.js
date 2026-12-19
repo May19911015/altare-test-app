@@ -1,12 +1,34 @@
 const http = require('http');
 const net = require('net');
 const dgram = require('dgram');
+const dns = require('dns');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const UUID = process.env.UUID || '4ebef686-189f-41e9-b866-859c62d0ba3e';
 const WS_PATH = process.env.WS_PATH || '/ws-e2c642d6e0c4ff25';
 const HOST = process.env.APP_HOST || 'altare-test-app.go.altare.global';
+
+// DNS cache: repeated lookups for the same host skip a resolver round-trip
+const dnsCache = new Map();
+function cachedLookup(hostname, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  const key = hostname + '|' + (options.family || 0);
+  const hit = dnsCache.get(key);
+  if (hit && hit.exp > Date.now()) {
+    if (options.all) return callback(null, hit.all);
+    return callback(null, hit.address, hit.family);
+  }
+  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
+    if (err || !addresses.length) return callback(err || new Error('no address'));
+    dnsCache.set(key, { all: addresses, address: addresses[0].address, family: addresses[0].family, exp: Date.now() + 60000 });
+    if (dnsCache.size > 2000) dnsCache.clear();
+    if (options.all) return callback(null, addresses);
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+process.on('uncaughtException', (e) => console.error('uncaught', e.message));
+process.on('unhandledRejection', (e) => console.error('unhandled', e && e.message));
 
 const expectedUuid = Buffer.from(UUID.replace(/-/g, ''), 'hex');
 
@@ -98,7 +120,7 @@ wss.on('connection', (ws) => {
       if (rest.length) remote.write(rest);
       return;
     }
-    remote = net.connect(port, host, () => {
+    remote = net.connect({ port, host, lookup: cachedLookup, autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 250 }, () => {
       remote.setNoDelay(true);
       remote.setKeepAlive(true, 30000);
       ws.send(Buffer.from([version, 0]));
@@ -114,6 +136,7 @@ wss.on('connection', (ws) => {
         }, 50);
       }
     });
+    remote.setTimeout(15000, () => { if (!remote.bytesRead && !remote.bytesWritten) remote.destroy(); });
     remote.on('error', () => ws.close());
     remote.on('close', () => ws.close());
   });
@@ -122,4 +145,6 @@ wss.on('connection', (ws) => {
   ws.on('error', () => { if (remote) remote.destroy(); });
 });
 
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 server.listen(PORT, '0.0.0.0', () => console.log('Listening on ' + PORT));
