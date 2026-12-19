@@ -1,6 +1,82 @@
 const http = require('http');
-const port = process.env.PORT || 3000;
-http.createServer((req, res) => {
+const net = require('net');
+const { WebSocketServer } = require('ws');
+
+const PORT = process.env.PORT || 3000;
+const UUID = process.env.UUID || '4ebef686-189f-41e9-b866-859c62d0ba3e';
+const WS_PATH = process.env.WS_PATH || '/ws-e2c642d6e0c4ff25';
+const HOST = process.env.HOST || 'altare-test-app.go.altare.global';
+
+const expectedUuid = Buffer.from(UUID.replace(/-/g, ''), 'hex');
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/sub-e2c642d6e0c4ff25') {
+    const link = `vless://${UUID}@${HOST}:443?encryption=none&security=tls&sni=${HOST}&type=ws&host=${HOST}&path=${encodeURIComponent(WS_PATH)}#Altare-Portland`;
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(Buffer.from(link + '\n').toString('base64'));
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end('<h1>Hello from co!</h1><p>这个应用由 Muse 创建仓库并部署到 Altare。</p>');
-}).listen(port, '0.0.0.0', () => console.log('Listening on ' + port));
+  res.end('<h1>Hello from co!</h1><p>Altare node is running.</p>');
+});
+
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  if (req.url !== WS_PATH) { socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+wss.on('connection', (ws) => {
+  let remote = null;
+  let headerParsed = false;
+  let buffered = Buffer.alloc(0);
+
+  ws.on('message', (data) => {
+    const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    if (headerParsed) {
+      if (remote && !remote.destroyed) remote.write(chunk);
+      return;
+    }
+    buffered = Buffer.concat([buffered, chunk]);
+    if (buffered.length < 22) return;
+    const version = buffered[0];
+    if (!buffered.subarray(1, 17).equals(expectedUuid)) { ws.close(); return; }
+    const addonLen = buffered[17];
+    let offset = 18 + addonLen;
+    if (buffered.length < offset + 4) return;
+    const command = buffered[offset]; offset += 1;
+    if (command !== 1) { ws.close(); return; }
+    const port = buffered.readUInt16BE(offset); offset += 2;
+    const addrType = buffered[offset]; offset += 1;
+    let host;
+    if (addrType === 1) {
+      if (buffered.length < offset + 4) return;
+      host = [...buffered.subarray(offset, offset + 4)].join('.'); offset += 4;
+    } else if (addrType === 2) {
+      const len = buffered[offset]; offset += 1;
+      if (buffered.length < offset + len) return;
+      host = buffered.subarray(offset, offset + len).toString(); offset += len;
+    } else if (addrType === 3) {
+      if (buffered.length < offset + 16) return;
+      const parts = [];
+      for (let i = 0; i < 16; i += 2) parts.push(buffered.readUInt16BE(offset + i).toString(16));
+      host = parts.join(':'); offset += 16;
+    } else { ws.close(); return; }
+
+    headerParsed = true;
+    const rest = buffered.subarray(offset);
+    remote = net.connect(port, host, () => {
+      ws.send(Buffer.from([version, 0]));
+      if (rest.length) remote.write(rest);
+    });
+    remote.on('data', (d) => { if (ws.readyState === ws.OPEN) ws.send(d); });
+    remote.on('error', () => ws.close());
+    remote.on('close', () => ws.close());
+  });
+
+  ws.on('close', () => { if (remote) remote.destroy(); });
+  ws.on('error', () => { if (remote) remote.destroy(); });
+});
+
+server.listen(PORT, '0.0.0.0', () => console.log('Listening on ' + PORT));
