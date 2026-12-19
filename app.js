@@ -1,5 +1,6 @@
 const http = require('http');
 const net = require('net');
+const dgram = require('dgram');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
@@ -28,6 +29,8 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 wss.on('connection', (ws) => {
+  const pingTimer = setInterval(() => { if (ws.readyState === ws.OPEN) ws.ping(); }, 25000);
+  ws.on('close', () => clearInterval(pingTimer));
   let remote = null;
   let headerParsed = false;
   let buffered = Buffer.alloc(0);
@@ -46,7 +49,7 @@ wss.on('connection', (ws) => {
     let offset = 18 + addonLen;
     if (buffered.length < offset + 4) return;
     const command = buffered[offset]; offset += 1;
-    if (command !== 1) { ws.close(); return; }
+    if (command !== 1 && command !== 2) { ws.close(); return; }
     const port = buffered.readUInt16BE(offset); offset += 2;
     const addrType = buffered[offset]; offset += 1;
     let host;
@@ -66,7 +69,32 @@ wss.on('connection', (ws) => {
 
     headerParsed = true;
     const rest = buffered.subarray(offset);
+    if (command === 2) {
+      // UDP relay (mainly DNS): packets are 2-byte length prefixed
+      const udp = dgram.createSocket(host.includes(':') ? 'udp6' : 'udp4');
+      remote = { write: (buf) => {
+        let off = 0;
+        while (off + 2 <= buf.length) {
+          const len = buf.readUInt16BE(off); off += 2;
+          if (off + len > buf.length) break;
+          udp.send(buf.subarray(off, off + len), port, host);
+          off += len;
+        }
+      }, destroy: () => { try { udp.close(); } catch {} } };
+      let sentHeader = false;
+      udp.on('message', (msg) => {
+        if (ws.readyState !== ws.OPEN) return;
+        const head = Buffer.alloc(2); head.writeUInt16BE(msg.length);
+        if (!sentHeader) { sentHeader = true; ws.send(Buffer.concat([Buffer.from([version, 0]), head, msg])); }
+        else ws.send(Buffer.concat([head, msg]));
+      });
+      udp.on('error', () => ws.close());
+      if (rest.length) remote.write(rest);
+      return;
+    }
     remote = net.connect(port, host, () => {
+      remote.setNoDelay(true);
+      remote.setKeepAlive(true, 30000);
       ws.send(Buffer.from([version, 0]));
       if (rest.length) remote.write(rest);
     });
